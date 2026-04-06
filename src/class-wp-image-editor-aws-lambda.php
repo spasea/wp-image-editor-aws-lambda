@@ -36,9 +36,23 @@ class WP_Image_Editor_AWS_Lambda extends WP_Image_Editor
     public static function test( $args = [] )
     {
         return defined( 'AWS_LAMBDA_IMAGE_BUCKET' )
-            && defined( 'AWS_LAMBDA_IMAGE_KEY' )
-            && defined( 'AWS_LAMBDA_IMAGE_SECRET' )
+            && (
+                static::use_instance_profile() ||
+                (
+                    defined( 'AWS_LAMBDA_IMAGE_KEY' ) &&
+                    defined( 'AWS_LAMBDA_IMAGE_SECRET' )
+                )
+            )
             && defined( 'AWS_LAMBDA_IMAGE_REGION' );
+    }
+
+    /**
+     * @return bool
+     */
+    protected static function use_instance_profile() : bool
+    {
+        return defined( 'AWS_LAMBDA_IMAGE_USE_INSTANCE_PROFILE' )
+            && AWS_LAMBDA_IMAGE_USE_INSTANCE_PROFILE;
     }
 
     /**
@@ -108,14 +122,19 @@ class WP_Image_Editor_AWS_Lambda extends WP_Image_Editor
             return $updated_size;
         }
 
-        $this->lambda_client = new LambdaClient( [
-            'credentials' => [
+        $args = [
+            'region'  => AWS_LAMBDA_IMAGE_REGION,
+            'version' => 'latest',
+        ];
+
+        if ( ! static::use_instance_profile() ) {
+            $args['credentials'] = [
                 'key'    => AWS_LAMBDA_IMAGE_KEY,
                 'secret' => AWS_LAMBDA_IMAGE_SECRET,
-            ],
-            'region'      => AWS_LAMBDA_IMAGE_REGION,
-            'version'     => 'latest',
-        ] );
+            ];
+        }
+
+        $this->lambda_client = new LambdaClient( $args );
         $this->operations = [];
 
         return $this->set_quality();

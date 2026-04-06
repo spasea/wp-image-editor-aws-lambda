@@ -29,5 +29,10 @@
       "name": "Viktor Kuliebiakin",
       "email": "kuliebiakin@gmail.com"
     }
-  ]
+  ],
+  "config": {
+    "allow-plugins": {
+      "composer/installers": true
+    }
+  }
 }
