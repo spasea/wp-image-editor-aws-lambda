@@ -36,9 +36,23 @@ class WP_Image_Editor_AWS_Lambda extends WP_Image_Editor
     public static function test( $args = [] )
     {
         return defined( 'AWS_LAMBDA_IMAGE_BUCKET' )
-            && defined( 'AWS_LAMBDA_IMAGE_KEY' )
-            && defined( 'AWS_LAMBDA_IMAGE_SECRET' )
+            && (
+                static::use_instance_profile() ||
+                (
+                    defined( 'AWS_LAMBDA_IMAGE_KEY' ) &&
+                    defined( 'AWS_LAMBDA_IMAGE_SECRET' )
+                )
+            )
             && defined( 'AWS_LAMBDA_IMAGE_REGION' );
+    }
+
+    /**
+     * @return bool
+     */
+    protected static function use_instance_profile() : bool
+    {
+        return defined( 'AWS_LAMBDA_IMAGE_USE_INSTANCE_PROFILE' )
+            && AWS_LAMBDA_IMAGE_USE_INSTANCE_PROFILE;
     }
 
     /**
@@ -108,14 +122,19 @@ class WP_Image_Editor_AWS_Lambda extends WP_Image_Editor
             return $updated_size;
         }
 
-        $this->lambda_client = new LambdaClient( [
-            'credentials' => [
+        $args = [
+            'region'  => AWS_LAMBDA_IMAGE_REGION,
+            'version' => 'latest',
+        ];
+
+        if ( ! static::use_instance_profile() ) {
+            $args['credentials'] = [
                 'key'    => AWS_LAMBDA_IMAGE_KEY,
                 'secret' => AWS_LAMBDA_IMAGE_SECRET,
-            ],
-            'region'      => AWS_LAMBDA_IMAGE_REGION,
-            'version'     => 'latest',
-        ] );
+            ];
+        }
+
+        $this->lambda_client = new LambdaClient( $args );
         $this->operations = [];
 
         return $this->set_quality();
@@ -193,7 +212,13 @@ class WP_Image_Editor_AWS_Lambda extends WP_Image_Editor
         }
 
         if ( $result['StatusCode'] < WP_Http::OK || $result['StatusCode'] >= WP_Http::MULTIPLE_CHOICES ) {
-            return new WP_Error( 'image_save_error', $result['FunctionError'], $filename );
+            return new WP_Error( 'image_save_error', $result['FunctionError'] ?? 'Lambda invoke failed', $filename );
+        }
+
+        if ( isset( $result['FunctionError'] ) && $result['FunctionError'] ) {
+            $payload = isset( $result['Payload'] ) ? (string) $result['Payload'] : '';
+
+            return new WP_Error( 'image_save_error', $payload ?: $result['FunctionError'], $filename );
         }
 
         return $this->get_output( $filename, $mime_type );
@@ -388,8 +413,6 @@ class WP_Image_Editor_AWS_Lambda extends WP_Image_Editor
         $metadata = [];
         $orig_size = $this->size;
         $orig_operations = $this->operations;
-        $first = true;
-        $promises = [];
 
         foreach ( $sizes as $size => $size_data ) {
             $this->operations = [];
@@ -413,23 +436,13 @@ class WP_Image_Editor_AWS_Lambda extends WP_Image_Editor
             $duplicate = $orig_size['width'] == $size_data['width'] && $orig_size['height'] == $size_data['height'];
 
             if ( ! $duplicate ) {
-                if ( $first ) {
-                    $resized = $this->run();
-                    $first = false;
+                // Serialize Lambda work to avoid hitting low per-function
+                // concurrency limits during one WordPress upload.
+                $resized = $this->run();
 
-                    if ( ! is_wp_error( $resized ) && $resized ) {
-                        unset( $resized['path'] );
-                        $metadata[ $size ] = $resized;
-                    }
-                } else {
-                    $resized = $this->run_async();
-
-                    if ( ! is_wp_error( $resized ) && $resized ) {
-                        list( $promise, $resized ) = $resized;
-                        $promises[] = $promise;
-                        unset( $resized['path'] );
-                        $metadata[ $size ] = $resized;
-                    }
+                if ( ! is_wp_error( $resized ) && $resized ) {
+                    unset( $resized['path'] );
+                    $metadata[ $size ] = $resized;
                 }
             }
 
@@ -437,10 +450,6 @@ class WP_Image_Editor_AWS_Lambda extends WP_Image_Editor
         }
 
         $this->operations = $orig_operations;
-
-        foreach ( $promises as $promise ) {
-            $promise->wait();
-        }
 
         return $metadata;
     }
@@ -562,7 +571,13 @@ class WP_Image_Editor_AWS_Lambda extends WP_Image_Editor
         }
 
         if ( $result['StatusCode'] < WP_Http::OK || $result['StatusCode'] >= WP_Http::MULTIPLE_CHOICES ) {
-            return new WP_Error( 'image_stream_error', $result['FunctionError'] );
+            return new WP_Error( 'image_stream_error', $result['FunctionError'] ?? 'Lambda invoke failed' );
+        }
+
+        if ( isset( $result['FunctionError'] ) && $result['FunctionError'] ) {
+            $payload = isset( $result['Payload'] ) ? (string) $result['Payload'] : '';
+
+            return new WP_Error( 'image_stream_error', $payload ?: $result['FunctionError'] );
         }
 
         /**
